@@ -55,7 +55,13 @@ with an error and does not emit a report.
 [`secops/replay.py`](../secops/replay.py) validates and deduplicates the events
 and prints the result. [`secops/detection.py`](../secops/detection.py) groups
 failures by account and asset, sorts them by event time and builds the cases.
-The replay loads the fixture into memory and does not store cases between runs.
+The CLI accepts only a regular, non-symlink file up to 16 MiB by default. It
+limits each nonblank record to 64 KiB and each replay to 100,000 records.
+These defaults can be adjusted with `--max-bytes` and `--max-events`.
+JSON reports can be created with `--output report.json`; creation refuses to
+overwrite an existing file and uses owner-only permissions (0600 on POSIX).
+No full source path or raw event records are copied into the report.
+
 Use fictional identities and synthetic events. There is no live sensor or
 response action in this exercise. See [testing](TESTING.md) to verify the
 cases and [architecture](ARCHITECTURE.md) for the planned pipeline.

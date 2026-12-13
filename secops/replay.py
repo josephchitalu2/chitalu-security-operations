@@ -1,23 +1,22 @@
-"""Read a local JSON Lines fixture and print a deterministic case report."""
-
+"""Read bounded JSON Lines events and produce a deterministic review-case report."""
 import argparse
 from collections import defaultdict
 from dataclasses import asdict
 from datetime import datetime, timezone
+import errno
 import json
+import os
 from pathlib import Path
 import re
+import stat
 from typing import Iterable
-
 from .detection import SignInEvent, detect
 
-
-_TIMESTAMP = re.compile(
-    r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?"
-    r"(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)",
-    re.ASCII,
-)
-_EVENT_TYPES = ("sign_in_failure", "sign_in_success")
+DEFAULT_MAX_BYTES = 16 * 1024 * 1024
+DEFAULT_MAX_EVENTS = 100_000
+MAX_LINE_BYTES = 64 * 1024
+EVENT_TYPES = ("sign_in_failure", "sign_in_success")
+_TIMESTAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)", re.ASCII)
 
 
 def _json_object(fields: list[tuple[str, object]]) -> dict[str, object]:
@@ -27,6 +26,10 @@ def _json_object(fields: list[tuple[str, object]]) -> dict[str, object]:
             raise ValueError("Duplicate JSON key")
         result[key] = value
     return result
+
+
+def _invalid_constant(value: str) -> None:
+    raise ValueError(f"{value} is not a JSON constant")
 
 
 def _timestamp(value: object) -> datetime:
@@ -56,7 +59,7 @@ def _event(line: str) -> SignInEvent:
     if not isinstance(record, dict):
         raise ValueError("each record must be a JSON object")
     event_type = record.get("event_type")
-    if not isinstance(event_type, str) or event_type not in _EVENT_TYPES:
+    if not isinstance(event_type, str) or event_type not in EVENT_TYPES:
         raise ValueError("event_type must be sign_in_failure or sign_in_success")
     return SignInEvent(
         event_id=_identifier(record, "event_id"),
@@ -67,15 +70,63 @@ def _event(line: str) -> SignInEvent:
     )
 
 
-def _invalid_constant(value: str) -> None:
-    raise ValueError(f"{value} is not a JSON constant")
+def load_fixture(path: Path, max_bytes: int = DEFAULT_MAX_BYTES) -> list[str]:
+    """Read a bounded regular file without following symlinks or blocking on FIFOs."""
+    if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes < 1:
+        raise ValueError("max_bytes must be a positive integer")
+    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        descriptor = os.open(Path(path), flags)
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise ValueError("Symbolic links are not accepted") from None
+        raise
+    try:
+        before = os.fstat(descriptor)
+        if not stat.S_ISREG(before.st_mode):
+            raise ValueError("Input must be a regular file")
+        if before.st_size > max_bytes:
+            raise ValueError("Fixture exceeds byte limit")
+        chunks, total = [], 0
+        while total <= max_bytes:
+            chunk = os.read(descriptor, min(1024 * 1024, max_bytes + 1 - total))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        after = os.fstat(descriptor)
+        identity_before = (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns)
+        identity_after = (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns)
+        if total > max_bytes:
+            raise ValueError("Fixture exceeds byte limit while reading")
+        if identity_before != identity_after or total != before.st_size:
+            raise ValueError("Fixture changed while it was being read")
+        try:
+            return b"".join(chunks).decode("utf-8").splitlines()
+        except UnicodeDecodeError:
+            raise ValueError("Fixture must be valid UTF-8") from None
+    finally:
+        os.close(descriptor)
 
 
-def replay(lines: Iterable[str]) -> dict[str, object]:
+def replay(lines: Iterable[str], *, max_events: int = DEFAULT_MAX_EVENTS,
+           max_line_bytes: int = MAX_LINE_BYTES) -> dict[str, object]:
+    """Replay validated events with hard limits on record count and record size."""
+    if isinstance(max_events, bool) or not isinstance(max_events, int) or max_events < 1:
+        raise ValueError("max_events must be a positive integer")
+    if isinstance(max_line_bytes, bool) or not isinstance(max_line_bytes, int) or max_line_bytes < 1:
+        raise ValueError("max_line_bytes must be a positive integer")
     candidates: dict[str, list[tuple[int, SignInEvent]]] = defaultdict(list)
     rejected: list[tuple[int, str]] = []
+    records_seen = 0
     for line_no, line in enumerate(lines, 1):
         if not line.strip():
+            continue
+        records_seen += 1
+        if records_seen > max_events:
+            raise ValueError(f"Fixture exceeds the {max_events} record limit")
+        if len(line.encode("utf-8")) > max_line_bytes:
+            rejected.append((line_no, "record exceeds the per-line byte limit"))
             continue
         try:
             event = _event(line)
@@ -83,9 +134,7 @@ def replay(lines: Iterable[str]) -> dict[str, object]:
             rejected.append((line_no, str(error)))
         else:
             candidates[event.event_id].append((line_no, event))
-
-    accepted: list[SignInEvent] = []
-    duplicates = 0
+    accepted, duplicates = [], 0
     for records in candidates.values():
         first = records[0][1]
         if any(event != first for _, event in records):
@@ -93,7 +142,6 @@ def replay(lines: Iterable[str]) -> dict[str, object]:
         else:
             accepted.append(first)
             duplicates += len(records) - 1
-
     return {
         "accepted_events": len(accepted),
         "duplicate_events": duplicates,
@@ -102,16 +150,35 @@ def replay(lines: Iterable[str]) -> dict[str, object]:
     }
 
 
+def write_report(path: Path, report: dict[str, object]) -> None:
+    """Create a private JSON report; refuse to overwrite an existing path."""
+    descriptor = os.open(Path(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_CLOEXEC", 0), 0o600)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as stream:
+            descriptor = -1
+            json.dump(report, stream, indent=2, ensure_ascii=True)
+            stream.write("\n")
+    finally:
+        if descriptor >= 0:
+            os.close(descriptor)
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Replay a synthetic sign-in JSONL file and print review cases.")
+    parser = argparse.ArgumentParser(description="Replay bounded synthetic sign-in JSONL and print review cases.")
     parser.add_argument("input", type=Path, help="UTF-8 JSON Lines fixture")
+    parser.add_argument("--max-bytes", type=int, default=DEFAULT_MAX_BYTES, help="Maximum fixture size (default 16 MiB)")
+    parser.add_argument("--max-events", type=int, default=DEFAULT_MAX_EVENTS, help="Maximum nonblank records (default 100000)")
+    parser.add_argument("--output", type=Path, help="Create a new JSON report with owner-only permissions; never overwrite")
     args = parser.parse_args()
     try:
-        with args.input.open(encoding="utf-8") as stream:
-            result = replay(stream)
-    except (OSError, UnicodeError) as error:
-        parser.exit(1, f"Could not read fixture: {error}\n")
-    print(json.dumps(result, indent=2))
+        lines = load_fixture(args.input, args.max_bytes)
+        report = replay(lines, max_events=args.max_events)
+        if args.output:
+            write_report(args.output, report)
+        else:
+            print(json.dumps(report, indent=2, ensure_ascii=True))
+    except (OSError, ValueError) as error:
+        parser.exit(2, "Replay failed: " + ascii(str(error)) + "\n")
     return 0
 
 

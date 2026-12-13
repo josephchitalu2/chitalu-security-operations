@@ -8,10 +8,10 @@ python3 -m unittest discover -s tests -p test_replay.py -v
 python3 -m secops.replay fixtures/sign_in_demo.jsonl
 ```
 
-The docs checker verifies relative Markdown links. The replay tests cover
-time zones and event order, duplicates, conflicting IDs, account and asset
-grouping, the five-minute boundary, malformed records, repeatable output and
-evidence traceability. The [first detection exercise](FIRST_DETECTION.md)
+The docs checker verifies relative Markdown links. Replay tests cover time zones,
+event order, duplicates, conflicting IDs, account and asset grouping, the
+five-minute boundary, malformed records, bounded input, symlink/FIFO rejection,
+private report creation and overwrite rejection. The [first detection exercise](FIRST_DETECTION.md)
 explains how to read the sample result.
 
 The optional [MCP server](MCP.md) requires Python 3.11 or later. After installing
