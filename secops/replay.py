@@ -177,7 +177,9 @@ def main() -> int:
             write_report(args.output, report)
         else:
             print(json.dumps(report, indent=2, ensure_ascii=True))
-    except (OSError, ValueError) as error:
+    except OSError as error:
+        parser.exit(2, "Could not read fixture: " + ascii(str(error)) + "\n")
+    except ValueError as error:
         parser.exit(2, "Replay failed: " + ascii(str(error)) + "\n")
     return 0
 
