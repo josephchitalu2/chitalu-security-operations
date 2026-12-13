@@ -43,7 +43,7 @@ with no additional packages.
 - Audited, permission-controlled response actions with a recovery path.
 - A separate isolated malware and reverse-engineering lab for deeper investigation.
 
-See the [architecture](docs/ARCHITECTURE.md), [release requirements](docs/RELEASE_REQUIREMENTS.md) and [upstream references](docs/REFERENCES.md).
+See the [architecture](docs/ARCHITECTURE.md), [release requirements](docs/RELEASE_REQUIREMENTS.md), [upstream references](docs/REFERENCES.md) and [EU engineering baseline](docs/EU_ENGINEERING_BASELINE.md).
 The replay is a batch exercise for synthetic data. Live collection, an incident
 workspace and automated response are still planned.
 
