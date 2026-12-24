@@ -16,9 +16,13 @@ cd chitalu-security-operations
 python3 -m secops.replay fixtures/sign_in_demo.jsonl
 ```
 
-The sample produces one case for `demo-student` on `demo-workstation-01`,
-with the three source event IDs. It also reports one duplicate and one malformed
-record. The demo uses the Python standard library and reads a local file.
+The sample produces one review case for `demo-student` on
+`demo-workstation-01`, with the three source event IDs. It also reports one
+duplicate and one malformed record. The replay enforces a 16 MiB input limit,
+100,000 nonblank-record limit and 64 KiB per-record limit by default. It rejects
+symbolic links and non-regular files. Optional JSON reports are created with
+owner-only permissions and are never overwritten. The demo uses the Python
+standard library and synthetic local data.
 See the [exercise](docs/FIRST_DETECTION.md) for the event format, rule and sample
 result.
 
@@ -39,7 +43,7 @@ with no additional packages.
 - Audited, permission-controlled response actions with a recovery path.
 - A separate isolated malware and reverse-engineering lab for deeper investigation.
 
-See the [architecture](docs/ARCHITECTURE.md), [release requirements](docs/RELEASE_REQUIREMENTS.md) and [upstream references](docs/REFERENCES.md).
+See the [architecture](docs/ARCHITECTURE.md), [release requirements](docs/RELEASE_REQUIREMENTS.md), [upstream references](docs/REFERENCES.md) and [EU engineering baseline](docs/EU_ENGINEERING_BASELINE.md).
 The replay is a batch exercise for synthetic data. Live collection, an incident
 workspace and automated response are still planned.
 

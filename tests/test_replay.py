@@ -7,7 +7,7 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 
-from secops.replay import replay
+from secops.replay import load_fixture, replay, write_report
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -150,6 +150,47 @@ class ReplayTests(unittest.TestCase):
         ids = report["cases"][0]["event_ids"]
         self.assertEqual(ids, ["demo-01", "demo-02", "demo-03"])
         self.assertLessEqual(set(ids), {row.get("event_id") for row in fixture_rows})
+
+
+    def test_replay_rejects_oversized_records_and_enforces_event_count(self):
+        report = replay(["x" * 20], max_line_bytes=10)
+        self.assertEqual(report["accepted_events"], 0)
+        self.assertEqual(report["rejected_records"][0]["reason"], "record exceeds the per-line byte limit")
+        with self.assertRaisesRegex(ValueError, "record limit"):
+            replay(["{}", "{}", "{}"], max_events=2)
+
+    def test_fixture_reader_rejects_oversized_symlink_and_non_regular_inputs(self):
+        import os
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            regular = root / "events.jsonl"
+            regular.write_text("{}\\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "byte limit"):
+                load_fixture(regular, max_bytes=1)
+            link = root / "events-link.jsonl"
+            try:
+                link.symlink_to(regular)
+            except OSError:
+                self.skipTest("symlinks unavailable")
+            with self.assertRaisesRegex(ValueError, "Symbolic links"):
+                load_fixture(link)
+            if hasattr(os, "mkfifo"):
+                fifo = root / "events.fifo"
+                os.mkfifo(fifo)
+                with self.assertRaisesRegex(ValueError, "regular file"):
+                    load_fixture(fifo)
+
+    def test_report_creation_is_private_and_never_overwrites(self):
+        import os
+        with TemporaryDirectory() as folder:
+            output = Path(folder) / "report.json"
+            report = {"accepted_events": 0, "cases": []}
+            write_report(output, report)
+            self.assertEqual(json.loads(output.read_text()), report)
+            self.assertEqual(os.stat(output).st_mode & 0o777, 0o600)
+            with self.assertRaises(FileExistsError):
+                write_report(output, {"changed": True})
+            self.assertEqual(json.loads(output.read_text()), report)
 
     def test_unreadable_fixture_exits_without_a_report(self):
         with TemporaryDirectory() as folder:
